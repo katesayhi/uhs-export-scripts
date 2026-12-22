@@ -348,7 +348,7 @@ def process_excel_file(file_bytes, fname):
         # Kiểm tra thêm: sheet tổng hợp có công thức không
         for name in wb_raw.sheetnames:
             nl = name.lower()
-            if "tổng hợp" in nl or "tong hop" in nl or "diem_th" in nl:
+            if "tổng hợp" in nl or "tong hop" in nl or "diem_th" in nl or "DiemTH" in nl:
                 ws_chk = wb_raw[name]
                 hr = find_header_row(ws_chk)
                 if hr:
