@@ -74,10 +74,6 @@ def round_0_1(v):
     if v is None: return None
     return _round_half_up(v, 0.1)
 
-def clean_tb(v):
-    """Bỏ sai số dấu phẩy động (7.949999999 -> 7.95)."""
-    return None if v is None else round(v, 4)
-
 def round_0_5(v):
     """Làm tròn điểm trung bình đến 0.5 (VD: 7.24 -> 7.0, 7.25 -> 7.5)."""
     if v is None: return None
@@ -198,7 +194,7 @@ def extract_score_table(ws):
             "Điểm quá trình (30%)":round_0_1(normalize_score(get("diem_qt"))),
             "Điểm giữa kỳ (30%)": round_0_1(normalize_score(get("diem_gk"))),
             "Điểm thi (70%)":      round_0_1(normalize_score(get("diem_thi"))),
-            "Điểm TB":             clean_tb(normalize_score(get("diem_tb"))),
+            "Điểm TB":             round_0_1(normalize_score(get("diem_tb"))),
             "Điểm làm tròn":       round_0_5(normalize_score(get("diem_tb"))),
             "Điểm chữ":            str(get("diem_chu")).strip() if get("diem_chu") else ""})
     return records
@@ -293,7 +289,7 @@ def _process_qt_gk_kthp(wb_raw, ws_th):
             "Điểm quá trình (30%)":round_0_1(d[0]),
             "Điểm giữa kỳ (30%)":  round_0_1(d[1]),
             "Điểm thi (70%)":      round_0_1(d[2]),
-            "Điểm TB":             tb,
+            "Điểm TB":             round_0_1(tb),   # hiển thị 1 số lẻ như bảng điểm gốc
             "Điểm làm tròn":       round_0_5(tb),
             "Điểm chữ":            ""})
     return _extract_info_dshvdt(by_key["dssvdt"]), records
@@ -412,7 +408,7 @@ def _process_formula_file(wb_raw, fname, file_bytes):
             "Điểm quá trình (30%)":diem_tx,
             "Điểm giữa kỳ (30%)":  diem_tx,
             "Điểm thi (70%)":      diem_kt,
-            "Điểm TB":             diem_tb,
+            "Điểm TB":             round_0_1(diem_tb),
             "Điểm làm tròn":       round_0_5(diem_tb),
             "Điểm chữ":            ""})
 
