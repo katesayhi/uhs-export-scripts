@@ -369,7 +369,7 @@ def process_excel_file(file_bytes, fname):
     ws_val = None
     for name in wb_val.sheetnames:
         nl = name.lower()
-        if "tổng hợp" in nl or "tong hop" in nl or "diem_th" in nl:
+        if "tổng hợp" in nl or "tong hop" in nl or "diem_th" in nl or "DiemTH" in nl:
             ws_val = wb_val[name]; break
     if ws_val is None:
         return [], f"Không nhận dạng được loại file. Các sheet: {wb_raw.sheetnames}"
