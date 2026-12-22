@@ -228,7 +228,7 @@ def _process_formula_file(wb_raw, fname, file_bytes):
     ws_th_name = None
     for name in wb_raw.sheetnames:
         nl = name.lower()
-        if "tổng hợp" in nl or "tong hop" in nl or "diem_th" or "DiemTH" in nl:
+        if "tổng hợp" in nl or "tong hop" in nl or "diem_th" in nl or "DiemTH" in nl:
             ws_th_name = name; break
 
     if ws_th_name and file_bytes:
