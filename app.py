@@ -7,7 +7,7 @@ Data flow:
   3. Join theo Tên môn học (case-insensitive) → tạo Mã lớp học phần
   4. Xuất 1 file Excel 3 sheet: Daydu / LopHocPhan / SV_LopHocPhan
 """
-import os, re, io, unicodedata
+import os, re, io, math, unicodedata
 import streamlit as st
 import pandas as pd
 from openpyxl import load_workbook
@@ -64,15 +64,24 @@ def normalize_score(v):
     try: return round(float(str(v).strip().replace(",",".")),1)
     except: return None
 
+def _round_half_up(v, step):
+    """Làm tròn theo bội số của step, đúng nửa thì làm tròn LÊN (giống ROUND/MROUND của Excel).
+    round() của Python làm tròn nửa về số chẵn nên 7.25 -> 7.0 thay vì 7.5."""
+    return round(math.floor(round(v/step, 6) + 0.5) * step, 1)
+
 def round_0_1(v):
-    """Làm tròn điểm thành phần đến 0.1 (VD: 7.24 -> 7.2, 7.26 -> 7.3)."""
+    """Làm tròn điểm thành phần đến 0.1 (VD: 7.24 -> 7.2, 7.25 -> 7.3)."""
     if v is None: return None
-    return round(round(v*10)/10, 1)
+    return _round_half_up(v, 0.1)
+
+def clean_tb(v):
+    """Bỏ sai số dấu phẩy động (7.949999999 -> 7.95)."""
+    return None if v is None else round(v, 4)
 
 def round_0_5(v):
-    """Làm tròn điểm trung bình đến 0.5 (VD: 7.24 -> 7.0, 7.26 -> 7.5)."""
+    """Làm tròn điểm trung bình đến 0.5 (VD: 7.24 -> 7.0, 7.25 -> 7.5)."""
     if v is None: return None
-    return round(round(v*2)/2, 1)
+    return _round_half_up(v, 0.5)
 
 def normalize_nam_hoc(v):
     """Chuẩn hóa năm học: '2024 - 2025' / '2024– 2025' → '2024-2025'."""
@@ -84,6 +93,22 @@ def normalize_hoc_ky(v):
     if not v: return v
     key = str(v).strip().upper()
     return HK_MAP.get(key, str(v).strip())
+
+def sheet_key(name):
+    """Tên sheet bỏ dấu, bỏ ký tự đặc biệt: 'Điểm tổng hợp' -> 'diemtonghop', 'Diem_TH' -> 'diemth'."""
+    t = str(name).lower().replace("đ", "d")
+    t = "".join(c for c in unicodedata.normalize("NFD", t) if unicodedata.category(c) != "Mn")
+    return re.sub(r"[^a-z0-9]", "", t)
+
+def find_summary_sheet(sheetnames):
+    """Tìm sheet tổng hợp: 'Điểm tổng hợp', 'diem_th', 'DiemTH'... (không nhầm với DiemThi / DiemThuongXuyen)."""
+    for name in sheetnames:
+        k = sheet_key(name)
+        if "tonghop" in k or re.search(r"diemth(?!i|uong)", k): return name
+    return None
+
+def header_text(v):
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFC", str(v))).strip().lower()
 
 def extract_general_info(ws):
     info={"Khoa":None,"Lớp":None,"Tên môn học":None,"Năm học":None,"Học kỳ":None,"Số tín chỉ":None}
@@ -119,7 +144,8 @@ def map_columns(ws,header_rows):
     for hr in header_rows:
         for cell in ws[hr]:
             if cell.value:
-                txt=str(cell.value).lower().strip().replace("\n"," ")
+                txt=header_text(cell.value)
+                if len(txt)>60: continue   # ô ghi chú/hướng dẫn, không phải tiêu đề cột
                 if cell.column not in all_headers: all_headers[cell.column]=txt
     for col,txt in all_headers.items():
         if   "mssv" in txt:                                          col_map["mssv"]=col
@@ -127,10 +153,13 @@ def map_columns(ws,header_rows):
         elif txt in("tên","ten"):                                    col_map["ten"]=col
         elif "thường xuyên" in txt or "quá trình" in txt:          col_map["diem_qt"]=col
         elif "giữa kỳ" in txt:           col_map["diem_gk"]=col
-        elif "kết thúc" in txt or("thi" in txt and "điểm" in txt):  col_map["diem_thi"]=col
+        elif "kết thúc" in txt or "kthp" in txt or("thi" in txt and "điểm" in txt):  col_map["diem_thi"]=col
         elif "làm tròn" in txt or "đ. số" in txt:                   col_map["diem_lam_tron"]=col
         elif "điểm tb" in txt or "trung bình" in txt:               col_map["diem_tb"]=col
         elif "đ. chữ" in txt or "bằng chữ" in txt:                 col_map["diem_chu"]=col
+    # "Họ và tên" gộp 2 cột (họ | tên): cột kế bên không có tiêu đề riêng chính là cột tên
+    if "ho" in col_map and "ten" not in col_map and col_map["ho"]+1 not in all_headers:
+        col_map["ten"]=col_map["ho"]+1
     for row in ws.iter_rows(min_row=max(1,min(header_rows)-1),
                             max_row=min(max(header_rows)+3,ws.max_row)):
         for cell in row:
@@ -160,14 +189,16 @@ def extract_score_table(ws):
         if not mv: continue
         mv=str(mv).strip()
         if mv.lower() in("mssv","nan","none",""): continue
-        def get(k): return row[cm[k]-1].value if k in cm else None
+        def get(k):
+            v=row[cm[k]-1].value if k in cm else None
+            return None if isinstance(v,str) and v.startswith("#") else v   # bỏ lỗi Excel (#VALUE!, #N/A)
         ho =str(get("ho")).strip()  if get("ho")  else ""
         ten=str(get("ten")).strip() if get("ten") else ""
         records.append({"MSSV":mv,"Họ và tên":f"{ho} {ten}".strip(),
             "Điểm quá trình (30%)":round_0_1(normalize_score(get("diem_qt"))),
             "Điểm giữa kỳ (30%)": round_0_1(normalize_score(get("diem_gk"))),
             "Điểm thi (70%)":      round_0_1(normalize_score(get("diem_thi"))),
-            "Điểm TB":             normalize_score(get("diem_tb")),
+            "Điểm TB":             clean_tb(normalize_score(get("diem_tb"))),
             "Điểm làm tròn":       round_0_5(normalize_score(get("diem_tb"))),
             "Điểm chữ":            str(get("diem_chu")).strip() if get("diem_chu") else ""})
     return records
@@ -216,6 +247,63 @@ def _extract_info_dshvdt(ws):
     info["Học kỳ"] = normalize_hoc_ky(info["Học kỳ"])
     return info
 
+def has_scores(records):
+    """Có ít nhất 1 điểm số. File chưa được Excel tính công thức sẽ có MSSV nhưng điểm trống hết."""
+    return any(r["Điểm TB"] is not None or r["Điểm thi (70%)"] is not None for r in records)
+
+def _read_component_sheet(ws):
+    """Đọc 1 sheet điểm thành phần (DiemQT / DiemGK / DiemKTHP) -> {MSSV: điểm}."""
+    hr = mssv_col = score_col = None
+    for row in ws.iter_rows(min_row=1, max_row=20):
+        for cell in row:
+            if cell.value and header_text(cell.value) in ("mssv","mshv"):
+                hr, mssv_col = cell.row, cell.column; break
+        if hr: break
+    if hr is None: return {}
+    for r in (hr, hr+1):
+        for cell in ws[r]:
+            if cell.value and header_text(cell.value) in ("điểm số","đ. số"):
+                score_col = score_col or cell.column
+    if score_col is None: return {}
+    out = {}
+    for r in range(hr+1, ws.max_row+1):
+        m = real_val(ws, r, mssv_col)
+        if m: out[str(m).strip()] = normalize_score(real_val(ws, r, score_col))
+    return out
+
+def _process_qt_gk_kthp(wb_raw, ws_th):
+    """Mẫu DSSVDT + DiemQT + DiemGK + DiemKTHP + DiemTH khi file chưa có giá trị công thức:
+    ghép điểm theo MSSV, tỷ trọng lấy từ dòng dưới tiêu đề của sheet DiemTH."""
+    by_key = {sheet_key(n): wb_raw[n] for n in wb_raw.sheetnames}
+    if not all(k in by_key for k in ("dssvdt","diemqt","diemgk","diemkthp")): return None, []
+    hr = find_header_row(ws_th)
+    if hr is None: return None, []
+    cm = map_columns(ws_th, [hr, hr+1])
+    if not all(k in cm for k in ("mssv","diem_qt","diem_gk","diem_thi")): return None, []
+    w = [normalize_weight(real_val(ws_th, hr+1, cm[k])) for k in ("diem_qt","diem_gk","diem_thi")]
+    qt, gk, thi = (_read_component_sheet(by_key[k]) for k in ("diemqt","diemgk","diemkthp"))
+    records = []
+    for r in range(hr+2, ws_th.max_row+1):
+        m = str(real_val(ws_th, r, cm["mssv"]) or "").strip()
+        if not m: continue
+        name = " ".join(str(real_val(ws_th, r, cm[k]) or "").strip() for k in ("ho","ten") if k in cm).strip()
+        d = [qt.get(m), gk.get(m), thi.get(m)]
+        tb = round(sum(a*b for a, b in zip(d, w)), 4) if None not in d and None not in w else None
+        records.append({"MSSV":m,"Họ và tên":name,
+            "Điểm quá trình (30%)":round_0_1(d[0]),
+            "Điểm giữa kỳ (30%)":  round_0_1(d[1]),
+            "Điểm thi (70%)":      round_0_1(d[2]),
+            "Điểm TB":             tb,
+            "Điểm làm tròn":       round_0_5(tb),
+            "Điểm chữ":            ""})
+    return _extract_info_dshvdt(by_key["dssvdt"]), records
+
+def normalize_weight(v):
+    """0.2 / 20 / '20%' -> 0.2"""
+    try: x = float(str(v).strip().rstrip("%").replace(",","."))
+    except: return None
+    return x/100 if x > 1 else x
+
 def _process_formula_file(wb_raw, fname, file_bytes):
     """
     Đọc file dạng công thức. Chiến lược:
@@ -225,11 +313,7 @@ def _process_formula_file(wb_raw, fname, file_bytes):
     sheets_raw = {s.lower(): wb_raw[s] for s in wb_raw.sheetnames}
 
     # ── Chiến lược 1: cached value trong sheet tổng hợp ───────
-    ws_th_name = None
-    for name in wb_raw.sheetnames:
-        nl = name.lower()
-        if "tổng hợp" in nl or "tong hop" in nl or "diem_th" in nl or "DiemTH" in nl:
-            ws_th_name = name; break
+    ws_th_name = find_summary_sheet(wb_raw.sheetnames)
 
     if ws_th_name and file_bytes:
         try:
@@ -237,15 +321,21 @@ def _process_formula_file(wb_raw, fname, file_bytes):
             ws_val = wb_val[ws_th_name]
             info    = extract_general_info(ws_val)
             records = extract_score_table(ws_val)
-            if records:
+            if has_scores(records):
                 return [{"File":fname,**info,**r} for r in records], None
-        except: pass
+        except Exception: pass
+
+    # ── Chiến lược 1b: mẫu DiemQT / DiemGK / DiemKTHP chưa có cached value ──
+    if ws_th_name:
+        info, records = _process_qt_gk_kthp(wb_raw, wb_raw[ws_th_name])
+        if has_scores(records):
+            return [{"File":fname,**info,**r} for r in records], None
 
     # ── Chiến lược 2: đọc từ DSHVDT + diem_tx + diem_kt ──────
     ws_ds = sheets_raw.get("dshvdt")
     ws_tx = sheets_raw.get("diem_tx")
     ws_kt = sheets_raw.get("diem_kt")
-    if not ws_ds: return [], "Không tìm thấy sheet DSHVDT và không có cached value"
+    if not ws_ds: return [], "Không đọc được điểm: file chưa có giá trị công thức. Hãy mở bằng Excel, bấm Save rồi upload lại."
 
     info = _extract_info_dshvdt(ws_ds)
     _, data_start = _find_stt_data_start(ws_ds)
@@ -346,18 +436,13 @@ def process_excel_file(file_bytes, fname):
     is_formula_based = "dshvdt" in sheets_lower
     if not is_formula_based:
         # Kiểm tra thêm: sheet tổng hợp có công thức không
-        for name in wb_raw.sheetnames:
-            nl = name.lower()
-            if "tổng hợp" in nl or "tong hop" in nl or "diem_th" in nl or "DiemTH" in nl:
-                ws_chk = wb_raw[name]
-                hr = find_header_row(ws_chk)
-                if hr:
-                    for r in range(hr+1, hr+4):
-                        for c in ws_chk.iter_cols(min_row=r, max_row=r, min_col=1, max_col=10):
-                            for cell in c:
-                                if is_formula(cell.value):
-                                    is_formula_based = True; break
-                break
+        name = find_summary_sheet(wb_raw.sheetnames)
+        if name:
+            ws_chk = wb_raw[name]
+            hr = find_header_row(ws_chk)
+            if hr:
+                is_formula_based = any(is_formula(c.value) for row in
+                    ws_chk.iter_rows(min_row=hr+1, max_row=hr+3, max_col=10) for c in row)
 
     if is_formula_based:
         return _process_formula_file(wb_raw, fname, file_bytes)
@@ -366,11 +451,8 @@ def process_excel_file(file_bytes, fname):
     try: wb_val = load_workbook(io.BytesIO(file_bytes), data_only=True)
     except Exception as e: return [], str(e)
 
-    ws_val = None
-    for name in wb_val.sheetnames:
-        nl = name.lower()
-        if "tổng hợp" in nl or "tong hop" in nl or "diem_th" in nl or "DiemTH" in nl:
-            ws_val = wb_val[name]; break
+    name = find_summary_sheet(wb_val.sheetnames)
+    ws_val = wb_val[name] if name else None
     if ws_val is None:
         return [], f"Không nhận dạng được loại file. Các sheet: {wb_raw.sheetnames}"
 
